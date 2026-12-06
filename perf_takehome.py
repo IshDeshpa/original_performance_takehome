@@ -16,23 +16,23 @@ anything in the tests/ folder.
 We recommend you look through problem.py next.
 """
 
-from collections import defaultdict
+# from collections import defaultdict
 import random
 import unittest
 
 from problem import (
-    Engine,
-    DebugInfo,
-    SLOT_LIMITS,
-    VLEN,
+    HASH_STAGES,
+    # SLOT_LIMITS,
+    # VLEN,
     N_CORES,
     SCRATCH_SIZE,
+    DebugInfo,
+    Engine,
+    Input,
     Machine,
     Tree,
-    Input,
-    HASH_STAGES,
-    reference_kernel,
     build_mem_image,
+    reference_kernel,
     reference_kernel2,
 )
 
@@ -271,5 +271,8 @@ class Tests(unittest.TestCase):
 # To run the proper checks to see which thresholds you pass:
 #    python tests/submission_tests.py
 
-if __name__ == "__main__":
+def main():
     unittest.main()
+
+if __name__ == "__main__":
+    main()

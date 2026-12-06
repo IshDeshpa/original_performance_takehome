@@ -5,11 +5,12 @@ This file is separate mostly for ease of copying it to freeze the machine and
 reference kernel for testing.
 """
 
+import random
+import time
 from copy import copy
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
-import random
 
 Engine = Literal["alu", "load", "store", "flow"]
 Instruction = dict[Engine, list[tuple]]
@@ -478,8 +479,8 @@ def reference_kernel(t: Tree, inp: Input):
             idx = inp.indices[i]
             val = inp.values[i]
             val = myhash(val ^ t.values[idx])
-            idx = 2 * idx + (1 if val % 2 == 0 else 2)
-            idx = 0 if idx >= len(t.values) else idx
+            idx = 2 * idx + (1 if val % 2 == 0 else 2) # moves to left or right branch
+            idx = 0 if idx >= len(t.values) else idx # wraparound
             inp.values[i] = val
             inp.indices[i] = idx
 
