@@ -214,6 +214,9 @@ class Machine:
                 self.step(instr, core)
                 if any(name != "debug" for name in instr.keys()):
                     has_non_debug = True
+                # TODO: remove
+                print(instr)
+                time.sleep(2)
             if has_non_debug:
                 self.cycle += 1
 

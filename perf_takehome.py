@@ -19,6 +19,7 @@ We recommend you look through problem.py next.
 # from collections import defaultdict
 import random
 import unittest
+import pprint
 
 from problem import (
     HASH_STAGES,
@@ -28,6 +29,7 @@ from problem import (
     SCRATCH_SIZE,
     DebugInfo,
     Engine,
+    Instruction,
     Input,
     Machine,
     Tree,
@@ -95,6 +97,7 @@ class KernelBuilder:
         tmp1 = self.alloc_scratch("tmp1")
         tmp2 = self.alloc_scratch("tmp2")
         tmp3 = self.alloc_scratch("tmp3")
+
         # Scratch space addresses
         init_vars = [
             "rounds",
@@ -105,8 +108,10 @@ class KernelBuilder:
             "inp_indices_p",
             "inp_values_p",
         ]
+
         for v in init_vars:
             self.alloc_scratch(v, 1)
+
         for i, v in enumerate(init_vars):
             self.add("load", ("const", tmp1, i))
             self.add("load", ("load", self.scratch[v], tmp1))
@@ -191,11 +196,18 @@ def do_kernel_test(
 
     kb = KernelBuilder()
     kb.build_kernel(forest.height, len(forest.values), len(inp.indices), rounds)
-    # print(kb.instrs)
+
+    # NOTE: this is how instructions with multiple slots would look
+    # instrs : list[Instruction] = [
+    #     {"load": # Engine
+    #         [('const', 0, 0), ('load', 3, 0)] # Slots
+    #     }
+    # ]
 
     value_trace = {}
     machine = Machine(
         mem,
+        # instrs,
         kb.instrs,
         kb.debug_info(),
         n_cores=N_CORES,
