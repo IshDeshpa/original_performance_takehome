@@ -20,15 +20,18 @@ We recommend you look through problem.py next.
 import random
 import unittest
 import pprint
+from enum import Enum
+from typing import Any, Literal
 
 from problem import (
     HASH_STAGES,
-    # SLOT_LIMITS,
+    SLOT_LIMITS,
     # VLEN,
     N_CORES,
     SCRATCH_SIZE,
     DebugInfo,
     Engine,
+    Location,
     Instruction,
     Input,
     Machine,
@@ -50,15 +53,24 @@ class KernelBuilder:
     def debug_info(self):
         return DebugInfo(scratch_map=self.scratch_debug)
 
-    def build(self, slots: list[tuple[Engine, tuple]], vliw: bool = False):
+    def build(self, slots: list[tuple[Engine | Literal["debug"], tuple | list[tuple]]], vliw: bool = False):
         # Simple slot packing that just uses one slot per instruction bundle
         instrs = []
         for engine, slot in slots:
-            instrs.append({engine: [slot]})
+            if isinstance(slot, list):
+                assert(len(slot) <= SLOT_LIMITS[engine])
+                instrs.append({engine: slot})
+            else:
+                instrs.append({engine: [slot]})
+
         return instrs
 
-    def add(self, engine, slot):
-        self.instrs.append({engine: [slot]})
+    def add(self, engine: Engine | Literal["debug"], slot: tuple | list[tuple]):
+        if isinstance(slot, list):
+            assert(len(slot) <= SLOT_LIMITS[engine])
+            self.instrs.append({engine: slot})
+        else:
+            self.instrs.append({engine: [slot]})
 
     def alloc_scratch(self, name=None, length=1):
         addr = self.scratch_ptr
@@ -109,12 +121,14 @@ class KernelBuilder:
             "inp_values_p",
         ]
 
+        # allocate all the scratch var names
         for v in init_vars:
             self.alloc_scratch(v, 1)
 
+        # load mem values (initialized in build_mem_image) into scratch
         for i, v in enumerate(init_vars):
-            self.add("load", ("const", tmp1, i))
-            self.add("load", ("load", self.scratch[v], tmp1))
+            self.add("load", ("const", tmp1, i)) # scratch[tmp1] <- i
+            self.add("load", ("load", self.scratch[v], tmp1)) # scratch[rounds] <- mem[scratch[tmp1]]
 
         zero_const = self.scratch_const(0)
         one_const = self.scratch_const(1)

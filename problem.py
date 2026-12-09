@@ -15,6 +15,9 @@ from typing import Any, Literal
 Engine = Literal["alu", "load", "store", "flow"]
 Instruction = dict[Engine, list[tuple]]
 
+class Location(Enum):
+    SCRATCH = 0,
+    MEMORY = 1
 
 class CoreState(Enum):
     RUNNING = 1
@@ -214,9 +217,6 @@ class Machine:
                 self.step(instr, core)
                 if any(name != "debug" for name in instr.keys()):
                     has_non_debug = True
-                # TODO: remove
-                print(instr)
-                time.sleep(2)
             if has_non_debug:
                 self.cycle += 1
 
@@ -384,6 +384,7 @@ class Machine:
                             f"{res} != {ref} for {keys} at pc={core.pc} loc={loc}"
                         )
                 continue
+
             assert len(slots) <= SLOT_LIMITS[name]
             for i, slot in enumerate(slots):
                 if self.trace is not None:
