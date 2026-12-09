@@ -146,21 +146,30 @@ class KernelBuilder:
 
         # Scalar scratch registers
         tmp_idx = self.alloc_scratch("tmp_idx")
-        tmp_val = self.alloc_scratch("tmp_val")
         tmp_node_val = self.alloc_scratch("tmp_node_val")
+
+        tmp_val = self.alloc_scratch("tmp_val")
+
         tmp_addr = self.alloc_scratch("tmp_addr")
+        tmp_addr2 = self.alloc_scratch("tmp_addr2")
 
         for round in range(rounds):
             for i in range(batch_size):
                 i_const = self.scratch_const(i)
-                # idx = mem[inp_indices_p + i]
-                body.append(("alu", ("+", tmp_addr, self.scratch["inp_indices_p"], i_const)))
-                body.append(("load", ("load", tmp_idx, tmp_addr)))
+
+                # idx = mem[inp_indices_p + i] || val = mem[inp_values_p + i]
+                body.append(("alu", [
+                    ("+", tmp_addr, self.scratch["inp_indices_p"], i_const), 
+                    ("+", tmp_addr2, self.scratch["inp_values_p"], i_const)
+                ]))
+                body.append(("load", [
+                    ("load", tmp_idx, tmp_addr), 
+                    ("load", tmp_val, tmp_addr2)
+                ]))
+
                 body.append(("debug", ("compare", tmp_idx, (round, i, "idx"))))
-                # val = mem[inp_values_p + i]
-                body.append(("alu", ("+", tmp_addr, self.scratch["inp_values_p"], i_const)))
-                body.append(("load", ("load", tmp_val, tmp_addr)))
                 body.append(("debug", ("compare", tmp_val, (round, i, "val"))))
+
                 # node_val = mem[forest_values_p + idx]
                 body.append(("alu", ("+", tmp_addr, self.scratch["forest_values_p"], tmp_idx)))
                 body.append(("load", ("load", tmp_node_val, tmp_addr)))
