@@ -181,12 +181,10 @@ class KernelBuilder:
                 body.extend(self.build_hash(tmp_val, tmp1, tmp2, round, i))
                 body.append(("debug", ("compare", tmp_val, (round, i, "hashed_val"))))
 
-                # tmp1 := tmp_val % 2
-                body.append(("alu", [("%", tmp1, tmp_val, two_const)]))
-                # tmp1 := tmp1 + 1
-                body.append(("alu", ("+", tmp1, tmp1, one_const)))
-                # tmp_idx := tmp_idx + tmp1
-                body.append(("alu", ("+", tmp_idx, tmp_idx, tmp1)))
+                # tmp1 := tmp_val % 2 || tmp_idx := tmp_idx + 1
+                body.append(("alu", [("%", tmp1, tmp_val, two_const), ("+", tmp_idx, tmp_idx, one_const)]))
+                # tmp_idx := tmp1 + tmp_idx
+                body.append(("alu", ("+", tmp_idx, tmp1, tmp_idx)))
                 body.append(("debug", ("compare", tmp_idx, (round, i, "next_idx"))))
 
                 # tmp1 := tmp_idx < n_nodes
