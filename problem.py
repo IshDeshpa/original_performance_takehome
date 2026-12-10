@@ -7,6 +7,7 @@ reference kernel for testing.
 
 import random
 import time
+import pprint
 from copy import copy
 from dataclasses import dataclass
 from enum import Enum
@@ -138,8 +139,8 @@ class Machine:
     def print_step(self, instr, core):
         # print(core.id)
         # print(core.trace_buf)
-        print(self.scratch_map(core))
-        print(core.pc, instr, self.rewrite_instr(instr))
+        pprint.pprint(self.scratch_map(core))
+        pprint.pprint((core.pc, instr, self.rewrite_instr(instr)))
 
     def scratch_map(self, core):
         res = {}
@@ -516,7 +517,6 @@ def build_mem_image(t: Tree, inp: Input) -> list[int]:
     mem[inp_indices_p:inp_values_p] = inp.indices
     mem[inp_values_p:] = inp.values
     return mem
-
 
 def myhash_traced(a: int, trace: dict[Any, int], round: int, batch_i: int) -> int:
     """A simple 32-bit hash function"""

@@ -170,8 +170,9 @@ class KernelBuilder:
                 body.append(("debug", ("compare", tmp_idx, (round, i, "idx"))))
                 body.append(("debug", ("compare", tmp_val, (round, i, "val"))))
 
-                # node_val = mem[forest_values_p + idx]
-                body.append(("alu", ("+", tmp_addr, self.scratch["forest_values_p"], tmp_idx)))
+                # tmp_addr := forest_values_p + tmp_idx || tmp_idx := tmp_idx * 2
+                body.append(("alu", [("+", tmp_addr, self.scratch["forest_values_p"], tmp_idx), ("*", tmp_idx, tmp_idx, two_const)]))
+                # tmp_node_val := mem[tmp_addr]
                 body.append(("load", ("load", tmp_node_val, tmp_addr)))
                 body.append(("debug", ("compare", tmp_node_val, (round, i, "node_val"))))
 
@@ -180,15 +181,17 @@ class KernelBuilder:
                 body.extend(self.build_hash(tmp_val, tmp1, tmp2, round, i))
                 body.append(("debug", ("compare", tmp_val, (round, i, "hashed_val"))))
 
-                # idx = 2*idx + (1 if val % 2 == 0 else 2) || mem[inp_values_p + i] = val
-                body.append(("alu", [("%", tmp1, tmp_val, two_const), ("*", tmp_idx, tmp_idx, two_const)]))
-                body.append(("alu", ("==", tmp1, tmp1, zero_const)))
-                body.append(("flow", ("select", tmp3, tmp1, one_const, two_const)))
-                body.append(("alu", ("+", tmp_idx, tmp_idx, tmp3)))
+                # tmp1 := tmp_val % 2
+                body.append(("alu", [("%", tmp1, tmp_val, two_const)]))
+                # tmp1 := tmp1 + 1
+                body.append(("alu", ("+", tmp1, tmp1, one_const)))
+                # tmp_idx := tmp_idx + tmp1
+                body.append(("alu", ("+", tmp_idx, tmp_idx, tmp1)))
                 body.append(("debug", ("compare", tmp_idx, (round, i, "next_idx"))))
 
-                # idx = 0 if idx >= n_nodes else idx
+                # tmp1 := tmp_idx < n_nodes
                 body.append(("alu", ("<", tmp1, tmp_idx, self.scratch["n_nodes"])))
+                # tmp_idx := tmp_idx if tmp1 != 0 else 0
                 body.append(("flow", ("select", tmp_idx, tmp1, tmp_idx, zero_const)))
                 body.append(("debug", ("compare", tmp_idx, (round, i, "wrapped_idx"))))
 
