@@ -72,7 +72,7 @@ class KernelBuilder:
             self.instrs.append({engine: [slot]})
 
     def add_packed(self, engine: Engine | Literal["debug"], slot: tuple | list[tuple]):
-        for ind in range(0, len(slot) + SLOT_LIMITS[engine], SLOT_LIMITS[engine]):
+        for ind in range(0, len(slot), SLOT_LIMITS[engine]):
             self.add(engine, slot[ind:ind+SLOT_LIMITS[engine]])
 
     def alloc_scratch(self, name=None, length=1):
@@ -138,8 +138,10 @@ class KernelBuilder:
     #
     def build_hash(self, val_hash_addr, tmp1_vec, tmp2_vec, round, batch_ofs, h_val_consts):
         for hi, (op1, _, op2, op3, _) in enumerate(HASH_STAGES):
-            self.add("valu", (op1, tmp1_vec, val_hash_addr, h_val_consts[hi * 2]))
-            self.add("valu", (op3, tmp2_vec, val_hash_addr, h_val_consts[hi * 2 + 1]))
+            self.add_packed("valu", [
+                (op1, tmp1_vec, val_hash_addr, h_val_consts[hi * 2]), 
+                (op3, tmp2_vec, val_hash_addr, h_val_consts[hi * 2 + 1])
+            ])
 
             self.add("valu", (op2, val_hash_addr, tmp1_vec, tmp2_vec))
 
