@@ -138,6 +138,7 @@ class Machine:
         pprint.pprint(self.scratch_map(core))
         print()
         print(">>>", core.pc)
+        pprint.pprint(instr)
         pprint.pprint(self.rewrite_instr(instr))
         print()
 

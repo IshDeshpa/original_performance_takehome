@@ -71,6 +71,10 @@ class KernelBuilder:
         else:
             self.instrs.append({engine: [slot]})
 
+    def add_packed(self, engine: Engine | Literal["debug"], slot: tuple | list[tuple]):
+        for ind in range(0, len(slot) + SLOT_LIMITS[engine], SLOT_LIMITS[engine]):
+            self.add(engine, slot[ind:ind+SLOT_LIMITS[engine]])
+
     def alloc_scratch(self, name=None, length=1):
         addr = self.scratch_ptr
         if name is not None:
@@ -90,47 +94,48 @@ class KernelBuilder:
             self.const_map[val] = addr
         return self.const_map[val]
 
-    def scratch_const_bcast(self, vals: list[tuple[str, int]], names: list[str | None] | None = None):
-        # pad names to length of vals
-        pad_names: list[str | None] = [None]*len(vals)
-        if names: 
-            pad_names[0:min(len(names), len(vals))] = names[0:len(names)]
-        names = pad_names
-
-        # broadcast const with instruction packing
-        load = []
-        valu = []
-        addrs = {}
-
-        # NOTE: be careful, this bcast won't work if the singular const is already initialized
-        for i, (const_type,val) in enumerate(vals):
-            if names[i] not in addrs:
-                if const_type == "addr":
-                    bcast_addr = val
-                    #print(f"CONST_ADDR({names[i]}[{VLEN}]@{bcast_addr})")
-                elif const_type == "val":
-                    bcast_addr = self.alloc_scratch(names[i], 8)
-                    load.append(("const", bcast_addr, val)) # put the value in scratch
-                    #print(f"CONST_VAL({names[i]}[{VLEN}]@{bcast_addr} = {val})")
-                else:
-                    raise ValueError(const_type + " is not valid")
-
-                valu.append(("vbroadcast", bcast_addr, bcast_addr))
-
-                addrs[names[i]] = bcast_addr
-                self.const_map[val] = bcast_addr
-            else:
-                print(str(names[i]) + " found in addrs")
-
-        if len(load) > 0 or len(valu) > 0:
-            for ind in range(0, len(load) + SLOT_LIMITS["load"], SLOT_LIMITS["load"]):
-                self.add("load", load[ind:ind+SLOT_LIMITS["load"]])
-
-            for ind in range(0, len(valu) + SLOT_LIMITS["valu"], SLOT_LIMITS["valu"]):
-                self.add("valu", valu[ind:ind+SLOT_LIMITS["valu"]])
-
-        return addrs
-
+    # def scratch_const_bcast(self, vals: list[tuple[str, int]], names: list[str | None] | None = None):
+    #     # pad names to length of vals
+    #     pad_names: list[str | None] = [None]*len(vals)
+    #     if names: 
+    #         pad_names[0:min(len(names), len(vals))] = names[0:len(names)]
+    #     names = pad_names
+    #
+    #     # broadcast const with instruction packing
+    #     load = []
+    #     valu = []
+    #     addrs = {}
+    #
+    #     for i, (const_type,val) in enumerate(vals):
+    #         if names[i] not in addrs:
+    #             if const_type == "addr":
+    #                 # we assume the value is already loaded in somewhere
+    #                 # val is the addr it's at
+    #                 bcast_addr = val
+    #                 #print(f"CONST_ADDR({names[i]}[{VLEN}]@{bcast_addr})")
+    #             elif const_type == "val":
+    #                 bcast_addr = self.alloc_scratch(names[i], 8)
+    #                 load.append(("const", bcast_addr, val)) # put the value in scratch
+    #                 #print(f"CONST_VAL({names[i]}[{VLEN}]@{bcast_addr} = {val})")
+    #             else:
+    #                 raise ValueError(const_type + " is not valid")
+    #
+    #             valu.append(("vbroadcast", bcast_addr, bcast_addr))
+    #
+    #             addrs[names[i]] = bcast_addr
+    #             self.const_map[val] = bcast_addr
+    #         else:
+    #             print(str(names[i]) + " found in addrs")
+    #
+    #     if len(load) > 0 or len(valu) > 0:
+    #         for ind in range(0, len(load) + SLOT_LIMITS["load"], SLOT_LIMITS["load"]):
+    #             self.add("load", load[ind:ind+SLOT_LIMITS["load"]])
+    #
+    #         for ind in range(0, len(valu) + SLOT_LIMITS["valu"], SLOT_LIMITS["valu"]):
+    #             self.add("valu", valu[ind:ind+SLOT_LIMITS["valu"]])
+    #
+    #     return addrs
+    #
     def build_hash(self, val_hash_addr, tmp1_vec, tmp2_vec, round, batch_ofs, h_val_consts):
         for hi, (op1, _, op2, op3, _) in enumerate(HASH_STAGES):
             self.add("valu", (op1, tmp1_vec, val_hash_addr, h_val_consts[hi * 2]))
@@ -154,79 +159,47 @@ class KernelBuilder:
             "inp_values_p",
         ]
 
-        init_vars_single = []
-        init_vars_bcast = []
-
-        for (i, v) in enumerate(init_vars):
-            if v in ["n_nodes", "inp_indices_p", "inp_values_p", "forest_values_p"]:
-                init_vars_bcast.append((i, v))
-            else:
-                init_vars_single.append((i, v))
-
         # allocate all the scratch var names
-        for (i,v) in init_vars_single:
+        for v in init_vars:
             self.alloc_scratch(v, 1)
+        self.alloc_scratch("_padding", 1) # allocate one padding so that zero_vec doesn't fill in incorrectly
 
-        for (i,v) in init_vars_bcast:
-            self.alloc_scratch(v, 8)
+        # allocate necessary const vecs
+        zero_vec = self.alloc_scratch("zero_vec", 8)
+        one_vec = self.alloc_scratch("one_vec", 8)
+        two_vec = self.alloc_scratch("two_vec", 8)
+        tree_addr_vec = self.alloc_scratch("tree_addr_vec", 8)
+        n_vec = self.alloc_scratch("n_vec", 8)
 
-        tmp = self.alloc_scratch("tmp")
-
-        for i, v in enumerate(init_vars):
-            self.add("load", ("const", tmp, i))
-            self.add("load", ("load", self.scratch[v], tmp))
-
-        consts = [
-            ("val", 0), 
-            ("val", 1), 
-            ("val", 2), 
-            # ("addr", self.scratch["inp_indices_p"]),
-            # ("addr", self.scratch["inp_values_p"]),
-            ("addr", self.scratch["forest_values_p"]),
-            ("addr", self.scratch["n_nodes"]),
+        # first load
+        init_load = [
+            ("vload", 0, 0), # load all 7 input args
+            ("const", one_vec, 1),
+            ("const", two_vec, 2),
         ]
 
-        names: list[str | None] = [
-            "zero_vec",
-            "one_vec",
-            "two_vec",
-            # "start_idx_addr_vec",
-            # "start_val_addr_vec",
-            "tree_addr_vec",
-            "n_vec"
+        init_valu = [
+            ("vbroadcast", one_vec, one_vec),
+            ("vbroadcast", two_vec, two_vec),
+            ("vbroadcast", tree_addr_vec, self.scratch["forest_values_p"]),
+            ("vbroadcast", n_vec, self.scratch["n_nodes"]),
         ]
+
+        h_val_consts = []
 
         for hi, (_, val1, _, _, val3) in enumerate(HASH_STAGES):
-            consts.append(("val", val1))
-            names.append("val1_" + str(hi) + "_vec")
+            h_val_consts.append(self.alloc_scratch("val1_" + str(hi) + "_vec", 8))
+            init_load.append(("const", h_val_consts[-1], val1))
+            init_valu.append(("vbroadcast", h_val_consts[-1], h_val_consts[-1]))
+            h_val_consts.append(self.alloc_scratch("val3_" + str(hi) + "_vec", 8))
+            init_load.append(("const", h_val_consts[-1], val3))
+            init_valu.append(("vbroadcast", h_val_consts[-1], h_val_consts[-1]))
 
-            consts.append(("val", val3))
-            names.append("val3_" + str(hi) + "_vec")
-
-        # pprint.pp(consts)
-        # pprint.pp(names)
-
-        bconsts = self.scratch_const_bcast(
-            consts, names
-        )
-
-        # pprint.pp(bconsts)
-
-        zero_vec = bconsts["zero_vec"]
-        one_vec = bconsts["one_vec"]
-        two_vec = bconsts["two_vec"]
-        # start_idx_addr_vec = bconsts["start_idx_addr_vec"]
-        # start_val_addr_vec = bconsts["start_val_addr_vec"]
-        tree_addr_vec = bconsts["tree_addr_vec"]
-        n_vec = bconsts["n_vec"]
+        self.add_packed("load", init_load)
+        self.add_packed("valu", init_valu)
 
         start_idx_addr = self.scratch["inp_indices_p"]
         start_val_addr = self.scratch["inp_values_p"]
-
-        h_val_consts = []
-        for hi, (_, val1, _, _, val3) in enumerate(HASH_STAGES):
-            h_val_consts.append(bconsts["val1_" + str(hi) + "_vec"])
-            h_val_consts.append(bconsts["val3_" + str(hi) + "_vec"])
 
         self.add("flow", ("pause",))
         self.add("debug", ("comment", "Starting loop"))
