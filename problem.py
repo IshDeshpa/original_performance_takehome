@@ -6,19 +6,15 @@ reference kernel for testing.
 """
 
 import random
-import time
+import textwrap
 import pprint
 from copy import copy
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
 
-Engine = Literal["alu", "load", "store", "flow"]
+Engine = Literal["alu", "valu", "load", "store", "flow"]
 Instruction = dict[Engine, list[tuple]]
-
-class Location(Enum):
-    SCRATCH = 0,
-    MEMORY = 1
 
 class CoreState(Enum):
     RUNNING = 1
@@ -140,7 +136,10 @@ class Machine:
         # print(core.id)
         # print(core.trace_buf)
         pprint.pprint(self.scratch_map(core))
-        pprint.pprint((core.pc, instr, self.rewrite_instr(instr)))
+        print()
+        print(">>>", core.pc)
+        pprint.pprint(self.rewrite_instr(instr))
+        print()
 
     def scratch_map(self, core):
         res = {}
@@ -384,6 +383,7 @@ class Machine:
                         assert res == ref, (
                             f"{res} != {ref} for {keys} at pc={core.pc} loc={loc}"
                         )
+                        # print(f"SUCCESS: res {res} == ref {ref}")
                 continue
 
             assert len(slots) <= SLOT_LIMITS[name]
@@ -516,6 +516,7 @@ def build_mem_image(t: Tree, inp: Input) -> list[int]:
     mem[header:inp_indices_p] = t.values
     mem[inp_indices_p:inp_values_p] = inp.indices
     mem[inp_values_p:] = inp.values
+
     return mem
 
 def myhash_traced(a: int, trace: dict[Any, int], round: int, batch_i: int) -> int:
