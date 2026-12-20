@@ -164,7 +164,8 @@ class KernelBuilder:
         # allocate all the scratch var names
         for v in init_vars:
             self.alloc_scratch(v, 1)
-        self.alloc_scratch("_padding", 1) # allocate one padding so that zero_vec doesn't fill in incorrectly
+
+        vlen_const = self.alloc_scratch("vlen_const", 1)
 
         # allocate necessary const vecs
         zero_vec = self.alloc_scratch("zero_vec", 8)
@@ -175,9 +176,10 @@ class KernelBuilder:
 
         # first load
         init_load = [
-            ("vload", 0, 0), # load all 7 input args
+            ("vload", 0, 0), # loads all 7 input args
             ("const", one_vec, 1),
             ("const", two_vec, 2),
+            ("const", vlen_const, VLEN)
         ]
 
         init_valu = [
@@ -283,13 +285,10 @@ class KernelBuilder:
                 ])
 
                 # increment
-                self.add("flow", [
-                    ("add_imm", idx_addr, idx_addr, VLEN),
+                self.add_packed("alu", [
+                    ("+", idx_addr, idx_addr, vlen_const),
+                    ("+", val_addr, val_addr, vlen_const)
                 ])
-                self.add("flow", [
-                    ("add_imm", val_addr, val_addr, VLEN)
-                ])
-
 
         self.instrs.append({"flow": [("pause",)]})
 
