@@ -295,8 +295,11 @@ class KernelBuilder:
                 self.add_packed("valu", [
                     slot
                     for i in range(0, minibatch_size_clip, VLEN)
-                    for slot in [("+", idxs+batch_ofs+i, two_idx+i, one_vec),
-                    ("%", tmp1_vec+i, vals+batch_ofs+i, two_vec)]
+                    for slot in [
+                        ("+", idxs+batch_ofs+i, two_idx+i, one_vec),
+                        ("%", tmp1_vec+i, vals+batch_ofs+i, two_vec),
+                        ("-", cond+i, cond+i, one_vec)
+                    ]
                 ])
 
                 self.add("valu", [
@@ -307,10 +310,14 @@ class KernelBuilder:
                     ("vcompare", idxs+batch_ofs+i, tuple((round, batch_ofs+i+j, "next_idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
                 ])
 
-                # writes 2*idx+(val%2) if cond == 0, else writes 0
-                self.add_packed("flow", [
-                    ("vselect", idxs+batch_ofs+i, cond+i, zero_vec, idxs+batch_ofs+i) for i in range(0, minibatch_size_clip, VLEN)
+                self.add_packed("valu",[
+                    ("&", idxs+batch_ofs+i, idxs+batch_ofs+i, cond+i) for i in range(0, minibatch_size_clip, VLEN)
                 ])
+
+                # writes 2*idx+(val%2) if cond == 0, else writes 0
+                # self.add_packed("flow", [
+                #     ("vselect", idxs+batch_ofs+i, cond+i, zero_vec, idxs+batch_ofs+i) for i in range(0, minibatch_size_clip, VLEN)
+                # ])
 
                 self.add("debug", [
                     ("vcompare", idxs+batch_ofs+i, tuple((round, batch_ofs+i+j, "wrapped_idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
