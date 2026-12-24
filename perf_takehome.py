@@ -215,16 +215,6 @@ class KernelBuilder:
 
             for batch_ofs in range(0, batch_size, MINIBATCH_SIZE):
                 minibatch_size_clip = min((batch_size - batch_ofs), MINIBATCH_SIZE)
-                if minibatch_size_clip < MINIBATCH_SIZE:
-                    # we need to zero out anything past the end of memory so that we don't have OOM
-                    # 
-                    # We also put one_vec before zero_vec so that we can construct a vector of 1s followed by 0s at compile time based on the mod of batch size by minibatch size
-                    #
-                    # val_addr is the only thing that would be overflowing memory as it's placed at the end of memory
-                    self.add_packed("flow", [
-                        ("vselect", val_addr, zero_vec - minibatch_size_clip//VLEN, val_addr, zero_vec)
-                    ])
-
                 idxs = self.alloc_scratch("idxs", MINIBATCH_SIZE)
                 vals = self.alloc_scratch("vals", MINIBATCH_SIZE)
 
