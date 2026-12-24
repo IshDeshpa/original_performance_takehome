@@ -83,7 +83,6 @@ class KernelBuilder:
                 return self.scratch[name]
             self.scratch[name] = addr
             self.scratch_debug[addr] = (name, length)
-        #print(f"ALLOC({name}[{length}]@{addr})")
         self.scratch_ptr += length
         assert self.scratch_ptr <= SCRATCH_SIZE, "Out of scratch space"
         return addr
@@ -98,16 +97,21 @@ class KernelBuilder:
     def build_hash(self, vals, tmp1_vec, tmp2_vec, round, batch_ofs, h_val_consts, minibatch_size):
         for hi, (op1, _, op2, op3, _) in enumerate(HASH_STAGES):
             self.add_packed("valu", [
-                slot
+                slot 
                 for i in range(0, minibatch_size, VLEN)
-                for slot in [(op1, tmp1_vec+i, vals+i, h_val_consts[hi * 2]), 
-                (op3, tmp2_vec+i, vals+i, h_val_consts[hi * 2 + 1])]
+                for slot in [
+                    (op1, tmp1_vec+i, vals+batch_ofs+i, h_val_consts[hi * 2]),
+                    (op3, tmp2_vec+i, vals+batch_ofs+i, h_val_consts[hi * 2 + 1])
+                ]
             ])
 
-            self.add_packed("valu", [(op2, vals+i, tmp1_vec+i, tmp2_vec+i) for i in range(0, minibatch_size, VLEN)])
+            self.add_packed("valu", [
+                (op2, vals+batch_ofs+i, tmp1_vec+i, tmp2_vec+i)
+                for i in range(0, minibatch_size, VLEN)
+            ])
 
             self.add("debug", [
-                ("vcompare", vals+i, tuple((round, batch_ofs+j+i, "hash_stage", hi) for j in range(VLEN))) for i in range(0, minibatch_size, VLEN)
+                ("vcompare", vals+batch_ofs+i, tuple((round, batch_ofs+j+i, "hash_stage", hi) for j in range(VLEN))) for i in range(0, minibatch_size, VLEN)
             ])
 
     def build_kernel(
@@ -181,68 +185,85 @@ class KernelBuilder:
         self.add("debug", ("comment", "Starting loop"))
 
         # set up offsets
-        load_offsets = self.alloc_scratch("load_offsets", VLEN)
+        load_offsets = self.alloc_scratch("load_offsets", VLEN*2)
+        # load_offsets[0:7] = [0, 8, 16, 24, 32, 40, 48, 56]
+        # load_offsets[8:15] = [64, 64, 64, 64, 64, 64, 64, 64]
+
         n_limit = self.alloc_scratch("n_limit", VLEN)
 
-        # set up load_offsets[0:6] only, because we only care about the first 6 values
-        # since that's the number of slots in VALU
+        # set up load_offsets
         # load_offsets[0] = 0 by default
         self.add("alu", [
             ("+", load_offsets+1, one_vec, zero_vec), # load_offsets[1] = 1
-            ("+", load_offsets+2, one_vec, one_vec), # load_offsets[2] = 1+1
+            ("+", load_offsets+2, two_vec, zero_vec), # load_offsets[2] = 1+1
+            ("+", load_offsets+3, two_vec, one_vec), # load_offsets[3] = 2+1
+            ("+", load_offsets+4, two_vec, two_vec), # load_offsets[4] = 2+2
+            ("-", load_offsets+6, vlen_vec, two_vec), # load_offsets[6] = 8 - 2
+            ("-", load_offsets+7, vlen_vec, one_vec), # load_offsets[7] = 8 - 1
         ])
-        self.add("alu", [
-            ("+", load_offsets+3, load_offsets+2, one_vec), # load_offsets[3] = 2+1
-            ("+", load_offsets+4, load_offsets+2, load_offsets+2) # load_offsets[4] = 2+2
-        ])
+
         self.add("alu", [
             ("+", load_offsets+5, load_offsets+4, one_vec), # load_offsets[5] = 3+2
         ])
 
         self.add("valu", [
             ("-", n_limit, n_vec, two_vec), # set up n_limit vector
-            ("*", load_offsets, load_offsets, vlen_vec) # multiply by 8 to get it to proper vector offsets
+            ("*", load_offsets, load_offsets, vlen_vec), # multiply by 8 to get it to proper vector offsets
+            ("*", load_offsets+8, vlen_vec, vlen_vec)
         ])
 
-        for round in range(rounds):
-            idx_addr = self.alloc_scratch("idx_addr", VLEN)
-            val_addr = self.alloc_scratch("val_addr", VLEN)
+        idx_addr = self.alloc_scratch("idx_addr", VLEN)
+        val_addr = self.alloc_scratch("val_addr", VLEN)
 
-            self.add("valu", [
-                ("+", idx_addr, start_idx_addr_vec, load_offsets),
-                ("+", val_addr, start_val_addr_vec, load_offsets),
+        self.add("valu", [
+            ("+", idx_addr, start_idx_addr_vec, load_offsets),
+            ("+", val_addr, start_val_addr_vec, load_offsets),
+        ])
+
+        idxs = self.alloc_scratch("idxs", batch_size)
+        vals = self.alloc_scratch("vals", batch_size)
+
+        for j in range(0, batch_size, VLEN * VLEN):
+            # load 8 values per idx_addr, which there are 8 of
+            self.add_packed("load", [
+                slot
+                for i in range(VLEN)
+                for slot in [
+                    ("vload", idxs + j + i*VLEN, idx_addr + i),
+                    ("vload", vals + j + i*VLEN, val_addr + i),
+                ]
+            ])
+
+            # add 64 to every idx_addr and val_addr
+            self.add_packed("valu", [
+                ("+", idx_addr, idx_addr, load_offsets+8),
+                ("+", val_addr, val_addr, load_offsets+8),
+            ])
+
+        for round in range(rounds):
+            self.add("debug", [
+                ("vcompare", idxs+i, tuple((round, i+j, "idx") for j in range(VLEN))) for i in range(0, batch_size, VLEN)
+            ])
+
+            self.add("debug", [
+                ("vcompare", vals+i, tuple((round, i+j, "val") for j in range(VLEN))) for i in range(0, batch_size, VLEN)
             ])
 
             for batch_ofs in range(0, batch_size, MINIBATCH_SIZE):
                 minibatch_size_clip = min((batch_size - batch_ofs), MINIBATCH_SIZE)
-                idxs = self.alloc_scratch("idxs", MINIBATCH_SIZE)
-                vals = self.alloc_scratch("vals", MINIBATCH_SIZE)
-
-                self.add_packed("load", [
-                    slot
-                    for i in range(0, minibatch_size_clip, VLEN)
-                    for slot in [("vload", idxs + i, idx_addr + i//VLEN),
-                    ("vload", vals + i, val_addr + i//VLEN)] 
-                ])
-
-                self.add("debug", [
-                    ("vcompare", idxs+i, tuple((round, batch_ofs+i+j, "idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
-                ])
-
-                self.add("debug", [
-                    ("vcompare", vals+i, tuple((round, batch_ofs+i+j, "val") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
-                ])
 
                 two_idx = self.alloc_scratch("two_idx", MINIBATCH_SIZE)
-
                 node_addr = self.alloc_scratch("node_addr", MINIBATCH_SIZE)
+
                 self.add_packed("valu", [
                     slot
                     for i in range(0, minibatch_size_clip, VLEN)
-                    for slot in [("+", node_addr+i, tree_addr_vec, idxs+i),
-                                 ("*", two_idx+i, two_vec, idxs+i)]
+                    for slot in [
+                        ("+", node_addr+i, tree_addr_vec, idxs+batch_ofs+i),
+                        ("*", two_idx+i, two_vec, idxs+batch_ofs+i)
+                    ]
                 ])
-                
+
                 node_val = self.alloc_scratch("node_val", MINIBATCH_SIZE)
                 self.add_packed("load", [
                     ("load_offset", node_val, node_addr, i) for i in range(0, minibatch_size_clip)
@@ -251,15 +272,16 @@ class KernelBuilder:
                 self.add("debug", [
                     ("vcompare", node_val+i, tuple((round, batch_ofs+i+j, "node_val") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
                 ])
-                
+
                 cond = self.alloc_scratch("cond", MINIBATCH_SIZE)
                 self.add_packed("valu", [
                     slot
                     for i in range(0, minibatch_size_clip, VLEN)
                     for slot in [
-                    ("^", vals+i, vals+i, node_val+i),
-                    ("<", cond+i, n_limit, two_idx+i)]
-                ])
+                        ("^", vals+batch_ofs+i, vals+batch_ofs+i, node_val+i),
+                        ("<", cond+i, n_limit, two_idx+i)]
+                    ]
+                )
 
                 tmp1_vec = self.alloc_scratch("tmp1_vec", MINIBATCH_SIZE)
                 tmp2_vec = self.alloc_scratch("tmp2_vec", MINIBATCH_SIZE)
@@ -267,45 +289,55 @@ class KernelBuilder:
                 self.build_hash(vals, tmp1_vec, tmp2_vec, round, batch_ofs, h_val_consts, minibatch_size_clip)
 
                 self.add("debug", [
-                    ("vcompare", vals+i, tuple((round, batch_ofs+i+j, "hashed_val") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
+                    ("vcompare", vals+batch_ofs+i, tuple((round, batch_ofs+i+j, "hashed_val") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
                 ])
-                
+
                 self.add_packed("valu", [
                     slot
                     for i in range(0, minibatch_size_clip, VLEN)
-                    for slot in [("+", idxs+i, two_idx+i, one_vec),
-                    ("%", tmp1_vec+i, vals+i, two_vec)]
+                    for slot in [("+", idxs+batch_ofs+i, two_idx+i, one_vec),
+                    ("%", tmp1_vec+i, vals+batch_ofs+i, two_vec)]
                 ])
 
                 self.add("valu", [
-                    ("+", idxs+i, idxs+i, tmp1_vec+i) for i in range(0, minibatch_size_clip, VLEN)
+                    ("+", idxs+batch_ofs+i, idxs+batch_ofs+i, tmp1_vec+i) for i in range(0, minibatch_size_clip, VLEN)
                 ])
 
                 self.add("debug", [
-                    ("vcompare", idxs+i, tuple((round, batch_ofs+i+j, "next_idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
+                    ("vcompare", idxs+batch_ofs+i, tuple((round, batch_ofs+i+j, "next_idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
                 ])
 
                 # writes 2*idx+(val%2) if cond == 0, else writes 0
                 self.add_packed("flow", [
-                    ("vselect", idxs+i, cond+i, zero_vec, idxs+i) for i in range(0, minibatch_size_clip, VLEN)
+                    ("vselect", idxs+batch_ofs+i, cond+i, zero_vec, idxs+batch_ofs+i) for i in range(0, minibatch_size_clip, VLEN)
                 ])
 
                 self.add("debug", [
-                    ("vcompare", idxs+i, tuple((round, batch_ofs+i+j, "wrapped_idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
+                    ("vcompare", idxs+batch_ofs+i, tuple((round, batch_ofs+i+j, "wrapped_idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
                 ])
 
-                self.add_packed("store", [
-                    slot
-                    for i in range(0, minibatch_size_clip, VLEN)
-                    for slot in [("vstore", idx_addr + i//VLEN, idxs + i),
-                    ("vstore", val_addr + i//VLEN, vals + i)] 
-                ])
+        # store the results for the round here; the sim has to check against the ref
+        self.add("valu", [
+            ("+", idx_addr, start_idx_addr_vec, load_offsets),
+            ("+", val_addr, start_val_addr_vec, load_offsets),
+        ])
+        
+        for j in range(0, batch_size, VLEN * VLEN):
+            # load 8 values per idx_addr, which there are 8 of
+            self.add_packed("store", [
+                slot
+                for i in range(VLEN)
+                for slot in [
+                    ("vstore", idx_addr + i, idxs + j + i*VLEN),
+                    ("vstore", val_addr + i, vals + j + i*VLEN),
+                ]
+            ])
 
-                # increment
-                self.add_packed("valu", [
-                    ("+", idx_addr, idx_addr, minibatch_const),
-                    ("+", val_addr, val_addr, minibatch_const)
-                ])
+            # add 64 to every idx_addr and val_addr
+            self.add_packed("valu", [
+                ("+", idx_addr, idx_addr, load_offsets+8),
+                ("+", val_addr, val_addr, load_offsets+8),
+            ])
 
         self.instrs.append({"flow": [("pause",)]})
 
