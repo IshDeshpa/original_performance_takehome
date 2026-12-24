@@ -139,6 +139,8 @@ class KernelBuilder:
         vlen_vec = self.alloc_scratch("vlen_const", VLEN)
         tree_addr_vec = self.alloc_scratch("tree_addr_vec", VLEN)
         n_vec = self.alloc_scratch("n_vec", VLEN)
+        start_idx_addr_vec = self.alloc_scratch("start_idx_addr_vec", VLEN)
+        start_val_addr_vec = self.alloc_scratch("start_val_addr_vec", VLEN)
 
         # first load
         init_load = [
@@ -157,7 +159,9 @@ class KernelBuilder:
             ("vbroadcast", minibatch_const, minibatch_const),
             ("vbroadcast", mem_size_const, mem_size_const),
             ("vbroadcast", tree_addr_vec, self.scratch["forest_values_p"]),
-            ("vbroadcast", n_vec, self.scratch["n_nodes"])
+            ("vbroadcast", n_vec, self.scratch["n_nodes"]),
+            ("vbroadcast", start_idx_addr_vec, self.scratch["inp_indices_p"]),
+            ("vbroadcast", start_val_addr_vec, self.scratch["inp_values_p"])
         ]
 
         h_val_consts = []
@@ -172,9 +176,6 @@ class KernelBuilder:
 
         self.add_packed("load", init_load)
         self.add_packed("valu", init_valu)
-
-        start_idx_addr = self.scratch["inp_indices_p"]
-        start_val_addr = self.scratch["inp_values_p"]
 
         self.add("flow", ("pause",))
         self.add("debug", ("comment", "Starting loop"))
@@ -208,13 +209,8 @@ class KernelBuilder:
             val_addr = self.alloc_scratch("val_addr", VLEN)
 
             self.add("valu", [
-                ("vbroadcast", idx_addr, start_idx_addr),
-                ("vbroadcast", val_addr, start_val_addr),
-            ])
-
-            self.add("valu", [
-                ("+", idx_addr, idx_addr, load_offsets),
-                ("+", val_addr, val_addr, load_offsets),
+                ("+", idx_addr, start_idx_addr_vec, load_offsets),
+                ("+", val_addr, start_val_addr_vec, load_offsets),
             ])
 
             for batch_ofs in range(0, batch_size, MINIBATCH_SIZE):
