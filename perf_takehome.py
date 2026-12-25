@@ -189,8 +189,6 @@ class KernelBuilder:
         # load_offsets[0:7] = [0, 8, 16, 24, 32, 40, 48, 56]
         # load_offsets[8:15] = [64, 64, 64, 64, 64, 64, 64, 64]
 
-        n_limit = self.alloc_scratch("n_limit", VLEN)
-
         # set up load_offsets
         # load_offsets[0] = 0 by default
         self.add("alu", [
@@ -207,7 +205,6 @@ class KernelBuilder:
         ])
 
         self.add("valu", [
-            ("-", n_limit, n_vec, two_vec), # set up n_limit vector
             ("*", load_offsets, load_offsets, vlen_vec), # multiply by 8 to get it to proper vector offsets
             ("*", load_offsets+8, vlen_vec, vlen_vec)
         ])
@@ -275,13 +272,9 @@ class KernelBuilder:
 
                 cond = self.alloc_scratch("cond", MINIBATCH_SIZE)
                 self.add_packed("valu", [
-                    slot
+                    ("^", vals+batch_ofs+i, vals+batch_ofs+i, node_val+i)
                     for i in range(0, minibatch_size_clip, VLEN)
-                    for slot in [
-                        ("^", vals+batch_ofs+i, vals+batch_ofs+i, node_val+i),
-                        ("<", cond+i, n_limit, two_idx+i)]
-                    ]
-                )
+                ])
 
                 tmp1_vec = self.alloc_scratch("tmp1_vec", MINIBATCH_SIZE)
                 tmp2_vec = self.alloc_scratch("tmp2_vec", MINIBATCH_SIZE)
@@ -310,20 +303,17 @@ class KernelBuilder:
                     ("vcompare", idxs+batch_ofs+i, tuple((round, batch_ofs+i+j, "next_idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
                 ])
 
-                self.add_packed("valu",[
-                    ("&", idxs+batch_ofs+i, idxs+batch_ofs+i, cond+i) for i in range(0, minibatch_size_clip, VLEN)
+            # wrap check in the python rather than in the assembly
+            if round%forest_height == 0 and round != 0:
+                self.add_packed("valu", [
+                     ("&", idxs+i, idxs+i, zero_vec) for i in range(0, batch_size, VLEN)
                 ])
 
-                # writes 2*idx+(val%2) if cond == 0, else writes 0
-                # self.add_packed("flow", [
-                #     ("vselect", idxs+batch_ofs+i, cond+i, zero_vec, idxs+batch_ofs+i) for i in range(0, minibatch_size_clip, VLEN)
-                # ])
+            self.add("debug", [
+                ("vcompare", idxs+i, tuple((round, i+j, "wrapped_idx") for j in range(VLEN))) for i in range(0, batch_size, VLEN)
+            ])
 
-                self.add("debug", [
-                    ("vcompare", idxs+batch_ofs+i, tuple((round, batch_ofs+i+j, "wrapped_idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
-                ])
-
-        # store the results for the round here; the sim has to check against the ref
+        # Store only once at the end
         self.add("valu", [
             ("+", idx_addr, start_idx_addr_vec, load_offsets),
             ("+", val_addr, start_val_addr_vec, load_offsets),
