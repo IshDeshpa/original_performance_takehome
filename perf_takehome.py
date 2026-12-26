@@ -19,9 +19,7 @@ We recommend you look through problem.py next.
 # from collections import defaultdict
 import random
 import unittest
-import pprint
-from enum import Enum
-from typing import Any, Literal
+from typing import Literal, Callable
 
 from problem import (
     HASH_STAGES,
@@ -31,7 +29,6 @@ from problem import (
     SCRATCH_SIZE,
     DebugInfo,
     Engine,
-    Instruction,
     Input,
     Machine,
     Tree,
@@ -54,7 +51,6 @@ class KernelBuilder:
         return DebugInfo(scratch_map=self.scratch_debug)
 
     def build(self, slots: list[tuple[Engine | Literal["debug"], tuple | list[tuple]]], vliw: bool = False):
-        # Simple slot packing that just uses one slot per instruction bundle
         instrs = []
         for engine, slot in slots:
             if isinstance(slot, list):
@@ -94,25 +90,55 @@ class KernelBuilder:
             self.const_map[val] = addr
         return self.const_map[val]
 
-    def build_hash(self, vals, tmp1_vec, tmp2_vec, round, batch_ofs, h_val_consts, minibatch_size):
+    def build_hash(self, vals, tmp1_vec, tmp2_vec, ofs, h_val_consts, minibatch_size, batch_size):
         for hi, (op1, _, op2, op3, _) in enumerate(HASH_STAGES):
-            self.add_packed("valu", [
-                slot 
-                for i in range(0, minibatch_size, VLEN)
-                for slot in [
-                    (op1, tmp1_vec+i, vals+batch_ofs+i, h_val_consts[hi * 2]),
-                    (op3, tmp2_vec+i, vals+batch_ofs+i, h_val_consts[hi * 2 + 1])
-                ]
-            ])
+            self.add_foreach(
+                ["valu", "valu", "debug"],
+                lambda i, i_b, i_mb, round: [
+                    [
+                        slot
+                        for slot in [
+                            (op1, tmp1_vec + i, vals + i_b, h_val_consts[hi * 2]),
+                            (op3, tmp2_vec + i, vals + i_b, h_val_consts[hi * 2 + 1]),
+                        ]
+                    ],
+                    [
+                        (op2, vals + i_b, tmp1_vec + i, tmp2_vec + i)
+                    ],
+                    [
+                        (
+                            "vcompare",
+                            vals + i_b,
+                            tuple((round, i_b + j, "hash_stage", hi) for j in range(VLEN)),
+                        )
+                    ]
+                ],
+                minibatch_size,
+                VLEN,
+                ofs,
+                batch_size,
+            )
 
-            self.add_packed("valu", [
-                (op2, vals+batch_ofs+i, tmp1_vec+i, tmp2_vec+i)
-                for i in range(0, minibatch_size, VLEN)
-            ])
+    def add_foreach(self, engs: list[Engine | Literal["debug"]], slot_func: Callable[[int, int, int, int], list[list[tuple]]], size: int, step: int, ofs: int, batch_size: int):
+        instrs_len = len(engs)
 
-            self.add("debug", [
-                ("vcompare", vals+batch_ofs+i, tuple((round, batch_ofs+j+i, "hash_stage", hi) for j in range(VLEN))) for i in range(0, minibatch_size, VLEN)
-            ])
+        # generate slots
+        slots = [[] for _ in range(instrs_len)]
+        for i in range(0, size, step):
+            i_b = (ofs+i) % batch_size # 0 - 255
+            i_mb = i_b%MINIBATCH_SIZE # 0 - 47
+            round = (ofs+i)//batch_size
+
+            res = slot_func(i, i_b, i_mb, round)
+
+            assert(len(res) == instrs_len)
+            for instr in range(instrs_len):
+                slots[instr].extend(res[instr])
+
+        # build!
+        for instr in range(instrs_len):
+            if slots[instr]:
+                self.add_packed(engs[instr], slots[instr])
 
     def build_kernel(
         self, forest_height: int, n_nodes: int, batch_size: int, rounds: int
@@ -131,7 +157,7 @@ class KernelBuilder:
         # allocate all the scratch var names
         for v in init_vars:
             self.alloc_scratch(v, 1)
-        _ = self.alloc_scratch(1) # padding
+        _ = self.alloc_scratch(length=1) # padding
 
         minibatch_const = self.alloc_scratch("minibatch_const", VLEN)
         mem_size_const = self.alloc_scratch("mem_size", VLEN)
@@ -237,81 +263,99 @@ class KernelBuilder:
                 ("+", val_addr, val_addr, load_offsets+8),
             ])
 
-        for round in range(rounds):
-            self.add("debug", [
-                ("vcompare", idxs+i, tuple((round, i+j, "idx") for j in range(VLEN))) for i in range(0, batch_size, VLEN)
-            ])
+        for ofs in range(0, batch_size * rounds, MINIBATCH_SIZE):
+            mb_clip = min(batch_size * rounds - ofs, MINIBATCH_SIZE)
 
-            self.add("debug", [
-                ("vcompare", vals+i, tuple((round, i+j, "val") for j in range(VLEN))) for i in range(0, batch_size, VLEN)
-            ])
+            foreach_vlen = (mb_clip, VLEN, ofs, batch_size)
+            foreach_one = (mb_clip, 1, ofs, batch_size)
 
-            for batch_ofs in range(0, batch_size, MINIBATCH_SIZE):
-                minibatch_size_clip = min((batch_size - batch_ofs), MINIBATCH_SIZE)
+            self.add_foreach(["debug", "debug"], 
+                lambda i, i_b, i_mb, round: 
+                    [
+                        [("vcompare", idxs + i_b, tuple((round, i_b+j, "idx") for j in range(VLEN)))],
 
-                two_idx = self.alloc_scratch("two_idx", MINIBATCH_SIZE)
-                node_addr = self.alloc_scratch("node_addr", MINIBATCH_SIZE)
-
-                self.add_packed("valu", [
-                    slot
-                    for i in range(0, minibatch_size_clip, VLEN)
-                    for slot in [
-                        ("+", node_addr+i, tree_addr_vec, idxs+batch_ofs+i),
-                        ("*", two_idx+i, two_vec, idxs+batch_ofs+i)
+                        [("vcompare", vals+i_b, tuple((round, i_b+j, "val") for j in range(VLEN)))]
                     ]
-                ])
+            , *foreach_vlen)
 
-                node_val = self.alloc_scratch("node_val", MINIBATCH_SIZE)
-                self.add_packed("load", [
-                    ("load_offset", node_val, node_addr, i) for i in range(0, minibatch_size_clip)
-                ])
+            two_idx = self.alloc_scratch("two_idx", MINIBATCH_SIZE)
+            node_addr = self.alloc_scratch("node_addr", MINIBATCH_SIZE)
 
-                self.add("debug", [
-                    ("vcompare", node_val+i, tuple((round, batch_ofs+i+j, "node_val") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
-                ])
-
-                cond = self.alloc_scratch("cond", MINIBATCH_SIZE)
-                self.add_packed("valu", [
-                    ("^", vals+batch_ofs+i, vals+batch_ofs+i, node_val+i)
-                    for i in range(0, minibatch_size_clip, VLEN)
-                ])
-
-                tmp1_vec = self.alloc_scratch("tmp1_vec", MINIBATCH_SIZE)
-                tmp2_vec = self.alloc_scratch("tmp2_vec", MINIBATCH_SIZE)
-
-                self.build_hash(vals, tmp1_vec, tmp2_vec, round, batch_ofs, h_val_consts, minibatch_size_clip)
-
-                self.add("debug", [
-                    ("vcompare", vals+batch_ofs+i, tuple((round, batch_ofs+i+j, "hashed_val") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
-                ])
-
-                self.add_packed("valu", [
-                    slot
-                    for i in range(0, minibatch_size_clip, VLEN)
-                    for slot in [
-                        ("+", idxs+batch_ofs+i, two_idx+i, one_vec),
-                        ("%", tmp1_vec+i, vals+batch_ofs+i, two_vec),
-                        ("-", cond+i, cond+i, one_vec)
+            self.add_foreach(
+                ["valu"],
+                lambda i, i_b, i_mb, round: [
+                    [
+                        ("+", node_addr + i, tree_addr_vec, idxs + i_b),
+                        ("*", two_idx + i, two_vec, idxs + i_b),
                     ]
-                ])
+                ],
+                *foreach_vlen,
+            )
 
-                self.add("valu", [
-                    ("+", idxs+batch_ofs+i, idxs+batch_ofs+i, tmp1_vec+i) for i in range(0, minibatch_size_clip, VLEN)
-                ])
+            node_val = self.alloc_scratch("node_val", MINIBATCH_SIZE)
+            
+            self.add_foreach(
+                ["load"],
+                lambda i, i_b, i_mb, round: [
+                    [
+                        ("load_offset", node_val, node_addr, i)
+                    ]
+                ],
+                *foreach_one
+            )
 
-                self.add("debug", [
-                    ("vcompare", idxs+batch_ofs+i, tuple((round, batch_ofs+i+j, "next_idx") for j in range(VLEN))) for i in range(0, minibatch_size_clip, VLEN)
-                ])
+            cond = self.alloc_scratch("cond", MINIBATCH_SIZE)
+            self.add_foreach(
+                ["debug", "valu"],
+                lambda i, i_b, i_mb, round: [
+                    [
+                        ("vcompare", node_val+i, tuple((round, i_b+j, "node_val") for j in range(VLEN)))
+                    ],
+                    [
+                        ("^", vals+i_b, vals+i_b, node_val+i)
+                    ]
+                ],
+                *foreach_vlen
+            )
 
-            # wrap check in the python rather than in the assembly
-            if round%forest_height == 0 and round != 0:
-                self.add_packed("valu", [
-                     ("&", idxs+i, idxs+i, zero_vec) for i in range(0, batch_size, VLEN)
-                ])
+            tmp1_vec = self.alloc_scratch("tmp1_vec", MINIBATCH_SIZE)
+            tmp2_vec = self.alloc_scratch("tmp2_vec", MINIBATCH_SIZE)
 
-            self.add("debug", [
-                ("vcompare", idxs+i, tuple((round, i+j, "wrapped_idx") for j in range(VLEN))) for i in range(0, batch_size, VLEN)
-            ])
+            self.build_hash(vals, tmp1_vec, tmp2_vec, ofs, h_val_consts, mb_clip, batch_size)
+
+            self.add_foreach(
+                ["debug", "valu", "valu", "debug"],
+                lambda i, i_b, i_mb, round: [
+                    [
+                        ("vcompare", vals+i_b, tuple((round, i_b+j, "hashed_val") for j in range(VLEN)))
+                    ],
+                    [
+                        slot
+                        for slot in [
+                            ("+", idxs+i_b, two_idx+i, one_vec),
+                            ("%", tmp1_vec+i, vals+i_b, two_vec),
+                            ("-", cond+i, cond+i, one_vec)
+                        ]
+                    ],
+                    [
+                        ("+", idxs+i_b, idxs+i_b, tmp1_vec+i)
+                    ],
+                    [
+                        ("vcompare", idxs+i_b, tuple((round, i_b+j, "next_idx") for j in range(VLEN)))
+                    ]
+                ],
+                *foreach_vlen
+            )
+
+            self.add_foreach(
+                ["valu", "debug"],
+                lambda i, i_b, i_mb, round: 
+                    [
+                        [("&", idxs+i_b, idxs+i_b, zero_vec)] if round % forest_height == 0 and round > 0 else [],
+                        [("vcompare", idxs+i_b, tuple((round, i_b+j, "wrapped_idx") for j in range(VLEN)))]
+                    ]
+                ,*foreach_vlen
+            )
 
         # Store only once at the end
         self.add("valu", [
