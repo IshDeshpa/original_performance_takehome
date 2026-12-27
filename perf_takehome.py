@@ -263,6 +263,9 @@ class KernelBuilder:
                 ("+", val_addr, val_addr, load_offsets+8),
             ])
 
+        def wrap_cond(round): 
+            return round % forest_height == 0 and round > 0 
+
         for ofs in range(0, batch_size * rounds, MINIBATCH_SIZE):
             mb_clip = min(batch_size * rounds - ofs, MINIBATCH_SIZE)
 
@@ -274,8 +277,8 @@ class KernelBuilder:
                     [
                         [("vcompare", idxs + i_b, tuple((round, i_b+j, "idx") for j in range(VLEN)))],
 
-                        [("vcompare", vals+i_b, tuple((round, i_b+j, "val") for j in range(VLEN)))]
-                    ]
+                        [("vcompare", vals + i_b, tuple((round, i_b+j, "val") for j in range(VLEN)))]
+                    ]  if not wrap_cond(round) else [[], []]
             , *foreach_vlen)
 
             two_idx = self.alloc_scratch("two_idx", MINIBATCH_SIZE)
@@ -314,7 +317,7 @@ class KernelBuilder:
                     [
                         ("^", vals+i_b, vals+i_b, node_val+i)
                     ]
-                ],
+                ], 
                 *foreach_vlen
             )
 
@@ -336,13 +339,13 @@ class KernelBuilder:
                             ("%", tmp1_vec+i, vals+i_b, two_vec),
                             ("-", cond+i, cond+i, one_vec)
                         ]
-                    ],
+                    ] if not wrap_cond(round) else [],
                     [
                         ("+", idxs+i_b, idxs+i_b, tmp1_vec+i)
-                    ],
+                    ] if not wrap_cond(round) else [],
                     [
                         ("vcompare", idxs+i_b, tuple((round, i_b+j, "next_idx") for j in range(VLEN)))
-                    ]
+                    ] if not wrap_cond(round) else []
                 ],
                 *foreach_vlen
             )
@@ -351,7 +354,7 @@ class KernelBuilder:
                 ["valu", "debug"],
                 lambda i, i_b, i_mb, round: 
                     [
-                        [("&", idxs+i_b, idxs+i_b, zero_vec)] if round % forest_height == 0 and round > 0 else [],
+                        [("&", idxs+i_b, idxs+i_b, zero_vec)] if wrap_cond(round) else [],
                         [("vcompare", idxs+i_b, tuple((round, i_b+j, "wrapped_idx") for j in range(VLEN)))]
                     ]
                 ,*foreach_vlen
